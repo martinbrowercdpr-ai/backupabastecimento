@@ -1,4 +1,10 @@
-import { DailySheet, FuelingEntry, Vehicle } from '../types';
+import { DailySheet, FuelingEntry } from '../types';
+import {
+  buildPlateBaselineMap,
+  isEntryMeterBugged,
+  MAX_SINGLE_TRIP_KM,
+  MAX_SINGLE_TRIP_HOURS,
+} from './meterValidation';
 
 /**
  * Calculates historical KM/L and L/Hour for fueling entries.
@@ -16,6 +22,7 @@ export function calculateFuelMetrics(allEntries: FuelingEntry[]): FuelingEntry[]
     vehicleGroups[key].push({ ...entry });
   });
 
+  const baselines = buildPlateBaselineMap(allEntries);
   const enrichedEntries: FuelingEntry[] = [];
 
   Object.keys(vehicleGroups).forEach((placa) => {
@@ -29,22 +36,42 @@ export function calculateFuelMetrics(allEntries: FuelingEntry[]): FuelingEntry[]
       return a.hodometro - b.hodometro;
     });
 
+    let lastValidHodEntry: FuelingEntry | null = null;
+    let lastValidHorEntry: FuelingEntry | null = null;
+
     for (let i = 0; i < entries.length; i++) {
       const current = entries[i];
-      if (i > 0) {
-        const previous = entries[i - 1];
-        const kmRodados = current.hodometro - previous.hodometro;
-        const horimetroDiff = current.horimetro - previous.horimetro;
+      const check = isEntryMeterBugged(current, baselines);
 
-        if (kmRodados > 0 && current.litrosDiesel > 0) {
-          current.kmRodados = kmRodados;
-          current.kmPorLitro = Number((kmRodados / current.litrosDiesel).toFixed(2));
+      if (!check.buggedHodometro && current.hodometro > 0) {
+        if (lastValidHodEntry && lastValidHodEntry.hodometro > 0) {
+          const kmRodados = current.hodometro - lastValidHodEntry.hodometro;
+          if (kmRodados > 0 && kmRodados <= MAX_SINGLE_TRIP_KM && current.litrosDiesel > 0) {
+            current.kmRodados = kmRodados;
+            current.kmPorLitro = Number((kmRodados / current.litrosDiesel).toFixed(2));
+          }
         }
-
-        if (horimetroDiff > 0 && current.litrosDiesel > 0) {
-          current.litrosPorHora = Number((current.litrosDiesel / horimetroDiff).toFixed(2));
+        lastValidHodEntry = current;
+      } else {
+        // Garante que qualquer kmRodados antigo de um valor bugado não contamine a exibição
+        if (check.buggedHodometro) {
+          current.kmRodados = undefined;
+          current.kmPorLitro = undefined;
         }
       }
+
+      if (!check.buggedHorimetro && current.horimetro > 0) {
+        if (lastValidHorEntry && lastValidHorEntry.horimetro > 0) {
+          const horimetroDiff = current.horimetro - lastValidHorEntry.horimetro;
+          if (horimetroDiff > 0 && horimetroDiff <= MAX_SINGLE_TRIP_HOURS && current.litrosDiesel > 0) {
+            current.litrosPorHora = Number((current.litrosDiesel / horimetroDiff).toFixed(2));
+          }
+        }
+        lastValidHorEntry = current;
+      } else if (check.buggedHorimetro) {
+        current.litrosPorHora = undefined;
+      }
+
       enrichedEntries.push(current);
     }
   });

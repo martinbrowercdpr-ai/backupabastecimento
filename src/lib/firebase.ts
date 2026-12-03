@@ -25,6 +25,28 @@ const DRIVERS_COL = 'drivers';
 const ATTENDANTS_COL = 'attendants';
 const ROUTES_COL = 'routes';
 
+/**
+ * Remove recursivamente chaves com valor `undefined` para evitar erros do Firestore
+ * ("Unsupported field value: undefined") ao salvar documentos ou arrays aninhados.
+ */
+function stripUndefined<T>(value: T): T {
+  if (Array.isArray(value)) {
+    return value
+      .filter((item) => item !== undefined)
+      .map((item) => stripUndefined(item)) as unknown as T;
+  }
+  if (value !== null && typeof value === 'object') {
+    const cleanObj: Record<string, unknown> = {};
+    Object.entries(value as Record<string, unknown>).forEach(([key, val]) => {
+      if (val !== undefined) {
+        cleanObj[key] = stripUndefined(val);
+      }
+    });
+    return cleanObj as T;
+  }
+  return value;
+}
+
 // Real-time listeners
 export function subscribeToSheets(onUpdate: (sheets: DailySheet[]) => void) {
   return onSnapshot(
@@ -115,7 +137,7 @@ export function subscribeToRoutes(onUpdate: (routes: Route[]) => void) {
 // Writers
 export async function saveSheetToCloud(sheet: DailySheet) {
   if (!sheet || !sheet.id) return;
-  await setDoc(doc(db, SHEETS_COL, sheet.id), sheet);
+  await setDoc(doc(db, SHEETS_COL, sheet.id), stripUndefined(sheet));
 }
 
 export async function deleteSheetFromCloud(sheetId: string) {
@@ -126,7 +148,7 @@ export async function deleteSheetFromCloud(sheetId: string) {
 export async function saveVehicleToCloud(vehicle: Vehicle) {
   if (!vehicle || !vehicle.placa) return;
   const docId = vehicle.placa.trim().toUpperCase();
-  await setDoc(doc(db, VEHICLES_COL, docId), { ...vehicle, placa: docId });
+  await setDoc(doc(db, VEHICLES_COL, docId), stripUndefined({ ...vehicle, placa: docId }));
 }
 
 export async function saveBatchVehiclesToCloud(vehicles: Vehicle[]) {
@@ -134,7 +156,7 @@ export async function saveBatchVehiclesToCloud(vehicles: Vehicle[]) {
   const batch = writeBatch(db);
   vehicles.forEach((v) => {
     const docId = v.placa.trim().toUpperCase();
-    batch.set(doc(db, VEHICLES_COL, docId), { ...v, placa: docId });
+    batch.set(doc(db, VEHICLES_COL, docId), stripUndefined({ ...v, placa: docId }));
   });
   await batch.commit();
 }
@@ -147,14 +169,14 @@ export async function deleteVehicleFromCloud(placa: string) {
 
 export async function saveDriverToCloud(driver: Driver) {
   if (!driver || !driver.id) return;
-  await setDoc(doc(db, DRIVERS_COL, driver.id), driver);
+  await setDoc(doc(db, DRIVERS_COL, driver.id), stripUndefined(driver));
 }
 
 export async function saveBatchDriversToCloud(drivers: Driver[]) {
   if (!drivers || drivers.length === 0) return;
   const batch = writeBatch(db);
   drivers.forEach((d) => {
-    batch.set(doc(db, DRIVERS_COL, d.id), d);
+    batch.set(doc(db, DRIVERS_COL, d.id), stripUndefined(d));
   });
   await batch.commit();
 }
@@ -166,14 +188,14 @@ export async function deleteDriverFromCloud(id: string) {
 
 export async function saveAttendantToCloud(attendant: Attendant) {
   if (!attendant || !attendant.id) return;
-  await setDoc(doc(db, ATTENDANTS_COL, attendant.id), attendant);
+  await setDoc(doc(db, ATTENDANTS_COL, attendant.id), stripUndefined(attendant));
 }
 
 export async function saveBatchAttendantsToCloud(attendants: Attendant[]) {
   if (!attendants || attendants.length === 0) return;
   const batch = writeBatch(db);
   attendants.forEach((a) => {
-    batch.set(doc(db, ATTENDANTS_COL, a.id), a);
+    batch.set(doc(db, ATTENDANTS_COL, a.id), stripUndefined(a));
   });
   await batch.commit();
 }
@@ -185,14 +207,14 @@ export async function deleteAttendantFromCloud(id: string) {
 
 export async function saveRouteToCloud(route: Route) {
   if (!route || !route.id) return;
-  await setDoc(doc(db, ROUTES_COL, route.id), route);
+  await setDoc(doc(db, ROUTES_COL, route.id), stripUndefined(route));
 }
 
 export async function saveBatchRoutesToCloud(routes: Route[]) {
   if (!routes || routes.length === 0) return;
   const batch = writeBatch(db);
   routes.forEach((r) => {
-    batch.set(doc(db, ROUTES_COL, r.id), r);
+    batch.set(doc(db, ROUTES_COL, r.id), stripUndefined(r));
   });
   await batch.commit();
 }
@@ -223,4 +245,39 @@ export async function clearAllCadastrosFromCloud(
     batch.delete(doc(db, ROUTES_COL, r.id));
   });
   await batch.commit();
+}
+
+// Sincronização em tempo real de hodômetro com o App de Manutenção da Frota
+export const METER_SYNC_COL = 'meter_sync';
+
+export interface MeterSyncRecord {
+  placa: string;
+  hodometro: number;
+  frentista?: string;
+  posto?: string;
+  litros?: number;
+  data?: string;
+  hora?: string;
+  updatedAt: string;
+  timestamp: number;
+}
+
+export async function saveMeterSyncToCloud(record: {
+  placa: string;
+  hodometro: number;
+  frentista?: string;
+  posto?: string;
+  litros?: number;
+  data?: string;
+  hora?: string;
+}) {
+  if (!record || !record.placa) return;
+  const docId = record.placa.trim().toUpperCase();
+  const fullRecord: MeterSyncRecord = {
+    ...record,
+    placa: docId,
+    updatedAt: new Date().toISOString(),
+    timestamp: Date.now(),
+  };
+  await setDoc(doc(db, METER_SYNC_COL, docId), stripUndefined(fullRecord));
 }

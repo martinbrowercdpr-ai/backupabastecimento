@@ -1,6 +1,9 @@
 import React, { useState, useEffect } from 'react';
 import { FuelingEntry, Vehicle, Driver, Attendant, Route } from '../types';
-import { Plus, Fuel, Clock, Truck, User, Gauge, MapPin, X, BarChart2, Calendar, Snowflake, Calculator, Check, List, Smartphone, RefreshCw } from 'lucide-react';
+import { Plus, Fuel, Clock, Truck, User, Gauge, MapPin, X, BarChart2, Calendar, Snowflake, Calculator, Check, List, Smartphone, RefreshCw, AlertTriangle, ShieldAlert } from 'lucide-react';
+
+import { getBrasiliaDateISO, getBrasiliaTimeHM, getBrasiliaTimeHMS, validateNotFutureBrasilia } from '../utils/dateTime';
+import { validateMeterInputs, MAX_VALID_HODOMETRO, MAX_VALID_HORIMETRO } from '../utils/meterValidation';
 
 interface DailySheetFormProps {
   onAddEntry: (entry: Omit<FuelingEntry, 'id'>) => void;
@@ -15,28 +18,11 @@ interface DailySheetFormProps {
   onGoToDashboard?: () => void;
 }
 
-const getDeviceDate = () => {
-  const d = new Date();
-  const year = d.getFullYear();
-  const month = String(d.getMonth() + 1).padStart(2, '0');
-  const day = String(d.getDate()).padStart(2, '0');
-  return `${year}-${month}-${day}`;
-};
+const getDeviceDate = () => getBrasiliaDateISO();
 
-const getDeviceTime = () => {
-  const d = new Date();
-  const hours = String(d.getHours()).padStart(2, '0');
-  const minutes = String(d.getMinutes()).padStart(2, '0');
-  return `${hours}:${minutes}`;
-};
+const getDeviceTime = () => getBrasiliaTimeHM();
 
-const getDeviceTimeWithSeconds = () => {
-  const d = new Date();
-  const hours = String(d.getHours()).padStart(2, '0');
-  const minutes = String(d.getMinutes()).padStart(2, '0');
-  const seconds = String(d.getSeconds()).padStart(2, '0');
-  return `${hours}:${minutes}:${seconds}`;
-};
+const getDeviceTimeWithSeconds = () => getBrasiliaTimeHMS();
 
 export const DailySheetForm: React.FC<DailySheetFormProps> = ({
   onAddEntry,
@@ -80,6 +66,20 @@ export const DailySheetForm: React.FC<DailySheetFormProps> = ({
 
   const [selectedVehicleCavalo, setSelectedVehicleCavalo] = useState<Vehicle | null>(null);
   const [selectedVehicleCarreta, setSelectedVehicleCarreta] = useState<Vehicle | null>(null);
+  const [formError, setFormError] = useState<string | null>(null);
+
+  const futureCheck = !autoDateTime
+    ? validateNotFutureBrasilia(dataAbastecimento, hora)
+    : { isFuture: false, nowDateISO: getDeviceDate(), nowDateBR: '', nowTimeHM: getDeviceTime() };
+
+  const parsedHodometro = parseInt(hodometro, 10) || 0;
+  const parsedHorimetro = parseInt(horimetro, 10) || 0;
+  const meterCheck = validateMeterInputs({
+    hodometro: parsedHodometro,
+    horimetro: parsedHorimetro,
+    lastValidHodometro: selectedVehicleCavalo?.ultimoHodometro,
+    lastValidHorimetro: selectedVehicleCarreta?.ultimoHorimetro,
+  });
 
   // Automatically refresh date and time continuously from user's connected device
   useEffect(() => {
@@ -104,6 +104,7 @@ export const DailySheetForm: React.FC<DailySheetFormProps> = ({
     setHora(getDeviceTime());
     setLiveSeconds(getDeviceTimeWithSeconds());
     setAutoDateTime(true);
+    setFormError(null);
   };
 
   // Auto-fill vehicle details on Cavalo selection
@@ -114,7 +115,7 @@ export const DailySheetForm: React.FC<DailySheetFormProps> = ({
     const found = vehicles.find((v) => v.placa.replace(/[^A-Z0-9]/g, '') === cleanPlate.replace(/[^A-Z0-9]/g, ''));
     if (found) {
       setSelectedVehicleCavalo(found);
-      if (!hodometro && found.ultimoHodometro) {
+      if (!hodometro && found.ultimoHodometro && found.ultimoHodometro <= MAX_VALID_HODOMETRO) {
         setHodometro(String(found.ultimoHodometro + 150));
       }
     } else {
@@ -130,7 +131,7 @@ export const DailySheetForm: React.FC<DailySheetFormProps> = ({
     const found = vehicles.find((v) => v.placa.replace(/[^A-Z0-9]/g, '') === cleanPlate.replace(/[^A-Z0-9]/g, ''));
     if (found) {
       setSelectedVehicleCarreta(found);
-      if (!horimetro && found.ultimoHorimetro) {
+      if (!horimetro && found.ultimoHorimetro && found.ultimoHorimetro <= MAX_VALID_HORIMETRO) {
         setHorimetro(String(found.ultimoHorimetro + 8));
       }
     } else {
@@ -213,28 +214,47 @@ export const DailySheetForm: React.FC<DailySheetFormProps> = ({
     e.preventDefault();
 
     if (!placa && !placaCarreta) {
-      alert('Informe ao menos uma Placa (Cavalo ou Carreta TK).');
+      setFormError('Informe ao menos uma Placa (Cavalo ou Carreta TK).');
       return;
     }
 
     if (numCavalo > 0 && !placa) {
-      alert('Selecione a Placa do Cavalo para informar Litros no Cavalo.');
+      setFormError('Selecione a Placa do Cavalo para informar Litros no Cavalo.');
       return;
     }
 
     if (numCarreta > 0 && !placaCarreta) {
-      alert('Selecione a Placa da Carreta TK para informar Litros na Carreta.');
+      setFormError('Selecione a Placa da Carreta TK para informar Litros na Carreta.');
       return;
     }
 
     if (totalLitrosCalculados <= 0) {
-      alert('Informe a quantidade de litros (no Cavalo ou na Carreta TK).');
+      setFormError('Informe a quantidade de litros (no Cavalo ou na Carreta TK).');
       return;
     }
 
-    // Capture the exact real-time timestamp from the connected device at the moment of launch
+    if (!rota || !rota.trim()) {
+      setFormError('A Rota é obrigatória! Selecione uma rota da lista ou digite e salve uma nova rota.');
+      return;
+    }
+
+    // Capture the exact real-time timestamp from Brasilia timezone at the moment of launch
     const finalDate = autoDateTime ? getDeviceDate() : (dataAbastecimento || getDeviceDate());
     const finalHora = autoDateTime ? getDeviceTime() : (hora || getDeviceTime());
+
+    // Bloqueio rígido contra data/hora futura
+    const submitFutureCheck = validateNotFutureBrasilia(finalDate, finalHora);
+    if (submitFutureCheck.isFuture) {
+      setFormError(submitFutureCheck.message || 'Não é permitido lançar data ou horário futuro.');
+      return;
+    }
+
+    // Bloqueio rígido contra Hodômetro/Horímetro bugado ou colado
+    if (meterCheck.isBlocked) {
+      setFormError(meterCheck.reason || 'Hodômetro ou Horímetro com valor inválido.');
+      return;
+    }
+    setFormError(null);
 
     // Se o usuário digitou uma rota que não está na lista, cadastra e salva automaticamente
     if (rota && rota.trim().length > 0) {
@@ -314,11 +334,11 @@ export const DailySheetForm: React.FC<DailySheetFormProps> = ({
             type="button"
             onClick={handleRefreshNow}
             className="px-2.5 py-1.5 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-600 dark:text-emerald-400 rounded-lg text-xs font-bold transition-colors flex items-center gap-1 border border-emerald-500/30 cursor-pointer"
-            title="Atualizar data e hora instantaneamente com o relógio do aparelho conectado"
+            title="Sincronizar data e hora instantaneamente com o Horário de Brasília"
           >
             <Clock className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">Puxar do Aparelho</span>
-            <span className="sm:hidden">Agora</span>
+            <span className="hidden sm:inline">Horário Brasília</span>
+            <span className="sm:hidden">Brasília</span>
           </button>
 
           {onGoToDashboard && (
@@ -356,7 +376,7 @@ export const DailySheetForm: React.FC<DailySheetFormProps> = ({
               </span>
               <span className="text-xs font-extrabold uppercase tracking-wide text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
                 <Smartphone className="w-4 h-4 text-emerald-500" />
-                Data e Hora do Aparelho Conectado
+                Data e Hora Oficial de Brasília (BRT)
               </span>
             </div>
 
@@ -365,7 +385,7 @@ export const DailySheetForm: React.FC<DailySheetFormProps> = ({
                 <div className="flex items-center gap-2">
                   <span className="bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 text-xs font-mono font-bold px-2.5 py-0.5 rounded border border-emerald-500/30 flex items-center gap-1">
                     <Clock className="w-3.5 h-3.5" />
-                    <span>Ao Vivo: {liveSeconds}</span>
+                    <span>Brasília Ao Vivo: {liveSeconds}</span>
                   </span>
                   <button
                     type="button"
@@ -382,7 +402,7 @@ export const DailySheetForm: React.FC<DailySheetFormProps> = ({
                   className="px-2.5 py-1 bg-amber-500/10 hover:bg-amber-500/20 text-amber-600 dark:text-amber-400 text-xs font-bold rounded-lg border border-amber-500/30 flex items-center gap-1 cursor-pointer transition-colors"
                 >
                   <RefreshCw className="w-3 h-3" />
-                  <span>Voltar para Automático do Aparelho</span>
+                  <span>Sincronizar Horário de Brasília</span>
                 </button>
               )}
             </div>
@@ -397,22 +417,26 @@ export const DailySheetForm: React.FC<DailySheetFormProps> = ({
                 </label>
                 {autoDateTime && (
                   <span className="text-[10px] font-bold text-emerald-600 dark:text-emerald-400 uppercase font-mono">
-                    ✓ Puxada do Aparelho
+                    ✓ Brasília (BRT)
                   </span>
                 )}
               </div>
               <input
                 type="date"
                 required
+                max={getDeviceDate()}
                 value={dataAbastecimento}
                 onChange={(e) => {
                   setDataAbastecimento(e.target.value);
                   setAutoDateTime(false);
+                  setFormError(null);
                 }}
                 className={`w-full bg-white dark:bg-slate-900 border ${
-                  autoDateTime
-                    ? 'border-emerald-500/50 bg-emerald-500/5 dark:bg-emerald-950/20'
-                    : 'border-slate-300 dark:border-slate-700'
+                  futureCheck.isFuture
+                    ? 'border-rose-500 bg-rose-500/5 dark:bg-rose-950/30'
+                    : autoDateTime
+                      ? 'border-emerald-500/50 bg-emerald-500/5 dark:bg-emerald-950/20'
+                      : 'border-slate-300 dark:border-slate-700'
                 } rounded-lg px-3 py-2 text-sm font-mono font-bold text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500 cursor-pointer`}
               />
             </div>
@@ -432,19 +456,39 @@ export const DailySheetForm: React.FC<DailySheetFormProps> = ({
               <input
                 type="time"
                 required
+                max={dataAbastecimento === getDeviceDate() ? getDeviceTime() : undefined}
                 value={hora}
                 onChange={(e) => {
                   setHora(e.target.value);
                   setAutoDateTime(false);
+                  setFormError(null);
                 }}
                 className={`w-full bg-white dark:bg-slate-900 border ${
-                  autoDateTime
-                    ? 'border-emerald-500/50 bg-emerald-500/5 dark:bg-emerald-950/20'
-                    : 'border-slate-300 dark:border-slate-700'
+                  futureCheck.isFuture
+                    ? 'border-rose-500 bg-rose-500/5 dark:bg-rose-950/30'
+                    : autoDateTime
+                      ? 'border-emerald-500/50 bg-emerald-500/5 dark:bg-emerald-950/20'
+                      : 'border-slate-300 dark:border-slate-700'
                 } rounded-lg px-3 py-2 text-sm font-mono font-bold text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500`}
               />
             </div>
           </div>
+
+          {(futureCheck.isFuture || formError) && (
+            <div className="mt-2 p-3 rounded-lg bg-rose-500/10 border border-rose-500/40 flex flex-wrap items-center justify-between gap-2 text-rose-600 dark:text-rose-400 text-xs font-bold">
+              <div className="flex items-center gap-2">
+                <ShieldAlert className="w-4 h-4 shrink-0" />
+                <span>{formError || futureCheck.message}</span>
+              </div>
+              <button
+                type="button"
+                onClick={handleRefreshNow}
+                className="px-2.5 py-1 bg-rose-600 hover:bg-rose-500 text-white rounded-md text-[11px] font-extrabold cursor-pointer transition-colors"
+              >
+                Corrigir para Agora ({futureCheck.nowTimeHM || getDeviceTime()})
+              </button>
+            </div>
+          )}
         </div>
 
         {/* Row 2: SEPARAÇÃO - CAVALO E CARRETA TK */}
@@ -706,13 +750,15 @@ export const DailySheetForm: React.FC<DailySheetFormProps> = ({
             <div className="flex items-center justify-between mb-1">
               <label className="text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
                 <MapPin className="w-3.5 h-3.5 text-rose-500" />
-                ROTA
+                <span>ROTA *</span>
+                <span className="text-[10px] font-extrabold text-rose-500 uppercase">Obrigatória</span>
               </label>
               <button
                 type="button"
                 onClick={() => {
                   const nextState = !isManualRota;
                   setIsManualRota(nextState);
+                  setFormError(null);
                   if (nextState) setRota('');
                 }}
                 className="text-xs font-bold text-rose-600 dark:text-rose-400 hover:underline flex items-center gap-1 cursor-pointer"
@@ -726,10 +772,16 @@ export const DailySheetForm: React.FC<DailySheetFormProps> = ({
                 <div className="flex gap-1.5">
                   <input
                     type="text"
+                    required
                     value={rota}
-                    onChange={(e) => setRota(e.target.value.toUpperCase())}
-                    placeholder="Digite a Rota (ex: ROTA 15 - CD/SP)"
-                    className="w-full bg-white dark:bg-slate-900 border-2 border-rose-400 dark:border-rose-500/60 rounded-lg px-3 py-2 text-sm font-bold text-slate-900 dark:text-white uppercase focus:ring-2 focus:ring-rose-500"
+                    onChange={(e) => {
+                      setRota(e.target.value.toUpperCase());
+                      setFormError(null);
+                    }}
+                    placeholder="Digite a Rota obrigatória (ex: ROTA 15 - CD/SP)"
+                    className={`w-full bg-white dark:bg-slate-900 border-2 ${
+                      !rota.trim() && formError ? 'border-rose-500 ring-2 ring-rose-500/40' : 'border-rose-400 dark:border-rose-500/60'
+                    } rounded-lg px-3 py-2 text-sm font-bold text-slate-900 dark:text-white uppercase focus:ring-2 focus:ring-rose-500`}
                   />
                   <button
                     type="button"
@@ -753,8 +805,10 @@ export const DailySheetForm: React.FC<DailySheetFormProps> = ({
             ) : (
               <div>
                 <select
+                  required
                   value={rota}
                   onChange={(e) => {
+                    setFormError(null);
                     if (e.target.value === '__NOVA_ROTA__') {
                       setIsManualRota(true);
                       setRota('');
@@ -762,9 +816,13 @@ export const DailySheetForm: React.FC<DailySheetFormProps> = ({
                       setRota(e.target.value);
                     }
                   }}
-                  className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 text-sm text-slate-900 dark:text-white focus:ring-2 focus:ring-amber-500 cursor-pointer"
+                  className={`w-full bg-slate-50 dark:bg-slate-950 border ${
+                    !rota.trim() && formError
+                      ? 'border-rose-500 ring-2 ring-rose-500/40'
+                      : 'border-slate-300 dark:border-slate-700'
+                  } rounded-lg px-3 py-2 text-sm text-slate-900 dark:text-white focus:ring-2 focus:ring-amber-500 cursor-pointer`}
                 >
-                  <option value="">-- Selecione a Rota --</option>
+                  <option value="">-- Selecione a Rota (Obrigatório) --</option>
                   <option value="__NOVA_ROTA__" className="text-rose-600 dark:text-rose-400 font-bold">
                     + Digitar e Salvar Nova Rota...
                   </option>
@@ -785,45 +843,119 @@ export const DailySheetForm: React.FC<DailySheetFormProps> = ({
         </div>
 
         {/* Row 4: Hodômetro & Horímetro */}
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 bg-slate-50 dark:bg-slate-950/60 p-3 rounded-lg border border-slate-200 dark:border-slate-800">
-          <div>
-            <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300 mb-1 flex items-center gap-1.5">
-              <Gauge className="w-3.5 h-3.5 text-cyan-500" />
-              HODÔMETRO (KM CAVALO)
-            </label>
-            <input
-              type="number"
-              value={hodometro}
-              onChange={(e) => setHodometro(e.target.value)}
-              placeholder="KM do painel do Cavalo"
-              className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 text-sm font-mono text-slate-900 dark:text-white focus:ring-2 focus:ring-amber-500"
-            />
-            {selectedVehicleCavalo && selectedVehicleCavalo.ultimoHodometro > 0 && (
-              <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
-                Último KM Cavalo: {selectedVehicleCavalo.ultimoHodometro.toLocaleString('pt-BR')} KM
-              </p>
-            )}
+        <div className="bg-slate-50 dark:bg-slate-950/60 p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 space-y-3">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div>
+              <div className="flex items-center justify-between mb-1">
+                <label className="text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
+                  <Gauge className="w-3.5 h-3.5 text-cyan-500" />
+                  HODÔMETRO (SOMENTE KM DO CAVALO)
+                </label>
+                <span className="text-[10px] font-mono font-bold text-slate-400">
+                  Máx: 1.500.000 km
+                </span>
+              </div>
+              <input
+                type="number"
+                min="0"
+                max={MAX_VALID_HODOMETRO}
+                value={hodometro}
+                onChange={(e) => {
+                  setHodometro(e.target.value);
+                  setFormError(null);
+                }}
+                placeholder="Somente KM do Cavalo (NÃO colocar horímetro)"
+                className={`w-full bg-white dark:bg-slate-900 border ${
+                  parsedHodometro > MAX_VALID_HODOMETRO || meterCheck.isBlocked
+                    ? 'border-rose-500 ring-2 ring-rose-500/30'
+                    : 'border-slate-300 dark:border-slate-700'
+                } rounded-lg px-3 py-2 text-sm font-mono text-slate-900 dark:text-white focus:ring-2 focus:ring-amber-500`}
+              />
+              {selectedVehicleCavalo && selectedVehicleCavalo.ultimoHodometro > 0 && selectedVehicleCavalo.ultimoHodometro <= MAX_VALID_HODOMETRO && (
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
+                  Último KM Cavalo: <strong>{selectedVehicleCavalo.ultimoHodometro.toLocaleString('pt-BR')} KM</strong>
+                </p>
+              )}
+            </div>
+
+            <div>
+              <div className="flex items-center justify-between mb-1">
+                <label className="text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
+                  <Clock className="w-3.5 h-3.5 text-amber-500" />
+                  HORÍMETRO (SOMENTE HORAS TK)
+                </label>
+                <span className="text-[10px] font-mono font-bold text-slate-400">
+                  Máx: 100.000 h
+                </span>
+              </div>
+              <input
+                type="number"
+                min="0"
+                max={MAX_VALID_HORIMETRO}
+                value={horimetro}
+                onChange={(e) => {
+                  setHorimetro(e.target.value);
+                  setFormError(null);
+                }}
+                placeholder="Somente Horas do painel Thermo King"
+                className={`w-full bg-white dark:bg-slate-900 border ${
+                  parsedHorimetro > MAX_VALID_HORIMETRO
+                    ? 'border-rose-500 ring-2 ring-rose-500/30'
+                    : 'border-slate-300 dark:border-slate-700'
+                } rounded-lg px-3 py-2 text-sm font-mono text-slate-900 dark:text-white focus:ring-2 focus:ring-amber-500`}
+              />
+              {selectedVehicleCarreta && selectedVehicleCarreta.ultimoHorimetro > 0 && selectedVehicleCarreta.ultimoHorimetro <= MAX_VALID_HORIMETRO && (
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
+                  Últimas Horas TK: <strong>{selectedVehicleCarreta.ultimoHorimetro.toLocaleString('pt-BR')} h</strong>
+                </p>
+              )}
+            </div>
           </div>
 
-          <div>
-            <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300 mb-1 flex items-center gap-1.5">
-              <Clock className="w-3.5 h-3.5 text-amber-500" />
-              HORÍMETRO (HORAS REFRIGERADOR CARRETA TK)
-            </label>
-            <input
-              type="number"
-              value={horimetro}
-              onChange={(e) => setHorimetro(e.target.value)}
-              placeholder="Horas do painel Thermo King"
-              className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 text-sm font-mono text-slate-900 dark:text-white focus:ring-2 focus:ring-amber-500"
-            />
-            {selectedVehicleCarreta && selectedVehicleCarreta.ultimoHorimetro > 0 && (
-              <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
-                Últimas Horas TK: {selectedVehicleCarreta.ultimoHorimetro.toLocaleString('pt-BR')} h
-              </p>
-            )}
-          </div>
+          {meterCheck.isBlocked && (
+            <div className="p-3 rounded-lg bg-rose-500/10 border border-rose-500/40 flex flex-wrap items-center justify-between gap-2 text-rose-600 dark:text-rose-400 text-xs font-bold">
+              <div className="flex items-center gap-2">
+                <ShieldAlert className="w-4 h-4 shrink-0" />
+                <span>{meterCheck.reason}</span>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                {meterCheck.suggestedHodometro && meterCheck.suggestedHorimetro && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setHodometro(String(meterCheck.suggestedHodometro));
+                      setHorimetro(String(meterCheck.suggestedHorimetro));
+                      setFormError(null);
+                    }}
+                    className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-500 text-white rounded-md text-[11px] font-extrabold cursor-pointer transition-colors"
+                  >
+                    Separar Automaticamente ({meterCheck.suggestedHodometro.toLocaleString('pt-BR')} km / {meterCheck.suggestedHorimetro.toLocaleString('pt-BR')} h)
+                  </button>
+                )}
+                {meterCheck.swapToHodometro && !parsedHodometro && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setHodometro(String(meterCheck.swapToHodometro));
+                      setHorimetro('');
+                      setFormError(null);
+                    }}
+                    className="px-2.5 py-1 bg-indigo-600 hover:bg-indigo-500 text-white rounded-md text-[11px] font-extrabold cursor-pointer transition-colors"
+                  >
+                    Mover para Hodômetro ({meterCheck.swapToHodometro.toLocaleString('pt-BR')} km)
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
         </div>
+
+        {formError && (
+          <div className="p-3 rounded-lg bg-rose-500/10 border border-rose-500/40 flex items-center gap-2 text-rose-600 dark:text-rose-400 text-xs font-bold">
+            <ShieldAlert className="w-4 h-4 shrink-0" />
+            <span>{formError}</span>
+          </div>
+        )}
 
         {/* Action Button */}
         <div className="pt-2 flex justify-end gap-3">
@@ -838,10 +970,36 @@ export const DailySheetForm: React.FC<DailySheetFormProps> = ({
           )}
           <button
             type="submit"
-            className="px-5 py-2.5 bg-amber-500 hover:bg-amber-600 text-slate-950 font-bold rounded-lg text-sm flex items-center gap-2 shadow-md hover:shadow-lg transition-all cursor-pointer"
+            disabled={futureCheck.isFuture || meterCheck.isBlocked}
+            className={`px-5 py-2.5 font-bold rounded-lg text-sm flex items-center gap-2 transition-all ${
+              futureCheck.isFuture || meterCheck.isBlocked
+                ? 'bg-rose-500/20 text-rose-500 border border-rose-500/40 cursor-not-allowed'
+                : 'bg-amber-500 hover:bg-amber-600 text-slate-950 shadow-md hover:shadow-lg cursor-pointer'
+            }`}
+            title={
+              futureCheck.isFuture
+                ? 'Corrija o horário futuro antes de lançar'
+                : meterCheck.isBlocked
+                  ? 'Corrija o hodômetro/horímetro inválido antes de lançar'
+                  : 'Salvar abastecimento'
+            }
           >
-            <Plus className="w-4 h-4 stroke-[3]" />
-            Lançar Abastecimento ({totalLitrosCalculados.toFixed(1)} L)
+            {futureCheck.isFuture ? (
+              <>
+                <AlertTriangle className="w-4 h-4" />
+                Horário Futuro Bloqueado
+              </>
+            ) : meterCheck.isBlocked ? (
+              <>
+                <AlertTriangle className="w-4 h-4" />
+                Hodômetro/Horímetro Bloqueado
+              </>
+            ) : (
+              <>
+                <Plus className="w-4 h-4 stroke-[3]" />
+                Lançar Abastecimento ({totalLitrosCalculados.toFixed(1)} L)
+              </>
+            )}
           </button>
         </div>
       </form>

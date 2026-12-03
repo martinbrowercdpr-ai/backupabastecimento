@@ -1,7 +1,15 @@
 import React, { useState, useEffect } from 'react';
 import { FuelingEntry, Vehicle } from '../types';
 import { calculateFuelMetrics, formatNumber, getEfficiencyColor } from '../utils/calculations';
-import { Trash2, Edit3, Search, Fuel, Check, X, ChevronDown, ChevronUp, BarChart2, Truck, Snowflake } from 'lucide-react';
+import { getBrasiliaDateISO, getBrasiliaTimeHM, validateNotFutureBrasilia } from '../utils/dateTime';
+import {
+  buildPlateBaselineMap,
+  isEntryMeterBugged,
+  validateMeterInputs,
+  MAX_VALID_HODOMETRO,
+  MAX_VALID_HORIMETRO,
+} from '../utils/meterValidation';
+import { Trash2, Edit3, Search, Fuel, Check, X, ChevronDown, ChevronUp, BarChart2, Truck, Snowflake, ShieldAlert, Clock, Wrench } from 'lucide-react';
 import { PasswordConfirmModal } from './PasswordConfirmModal';
 
 interface FuelingTableProps {
@@ -9,6 +17,7 @@ interface FuelingTableProps {
   vehicles: Vehicle[];
   onUpdateEntry: (updatedEntry: FuelingEntry) => void;
   onDeleteEntry: (id: string) => void;
+  onCleanBuggedMeters?: () => void;
   onGoToDashboard?: () => void;
   isGridOpen?: boolean;
   onToggleGridOpen?: (open: boolean) => void;
@@ -19,6 +28,7 @@ export const FuelingTable: React.FC<FuelingTableProps> = ({
   vehicles,
   onUpdateEntry,
   onDeleteEntry,
+  onCleanBuggedMeters,
   onGoToDashboard,
   isGridOpen,
   onToggleGridOpen,
@@ -26,6 +36,7 @@ export const FuelingTable: React.FC<FuelingTableProps> = ({
   const [searchTerm, setSearchTerm] = useState('');
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editForm, setEditForm] = useState<FuelingEntry | null>(null);
+  const [editError, setEditError] = useState<string | null>(null);
   const [sortOrder, setSortOrder] = useState<'desc' | 'asc'>('desc');
 
   const [isTableVisible, setIsTableVisible] = useState(isGridOpen ?? false);
@@ -100,13 +111,39 @@ export const FuelingTable: React.FC<FuelingTableProps> = ({
     ? validKmL.reduce((acc, curr) => acc + (curr.kmPorLitro || 0), 0) / validKmL.length
     : 0;
 
+  const futureEntriesCount = filtered.filter(
+    (item) => validateNotFutureBrasilia(item.date, item.hora).isFuture
+  ).length;
+
+  const meterBaselines = buildPlateBaselineMap(entries);
+  const buggedEntriesCount = filtered.filter((item) => {
+    const chk = isEntryMeterBugged(item, meterBaselines);
+    return chk.buggedHodometro || chk.buggedHorimetro;
+  }).length;
+
   const handleStartEdit = (entry: FuelingEntry) => {
     setEditingId(entry.id);
     setEditForm({ ...entry });
+    setEditError(null);
   };
 
   const handleSaveEdit = () => {
     if (editForm) {
+      const check = validateNotFutureBrasilia(editForm.date, editForm.hora);
+      if (check.isFuture) {
+        setEditError(check.message || 'Não é permitido salvar data ou horário futuro.');
+        return;
+      }
+
+      const meterCheck = validateMeterInputs({
+        hodometro: Number(editForm.hodometro) || 0,
+        horimetro: Number(editForm.horimetro) || 0,
+      });
+      if (meterCheck.isBlocked) {
+        setEditError(meterCheck.reason || 'Hodômetro ou Horímetro inválido.');
+        return;
+      }
+
       const c = Number(editForm.litrosCavalo) || 0;
       const k = Number(editForm.litrosCarreta) || 0;
       const computedTotal = (c > 0 || k > 0) ? (c + k) : editForm.litrosDiesel;
@@ -119,12 +156,14 @@ export const FuelingTable: React.FC<FuelingTableProps> = ({
       });
       setEditingId(null);
       setEditForm(null);
+      setEditError(null);
     }
   };
 
   const handleCancelEdit = () => {
     setEditingId(null);
     setEditForm(null);
+    setEditError(null);
   };
 
   return (
@@ -198,6 +237,64 @@ export const FuelingTable: React.FC<FuelingTableProps> = ({
         </div>
       </div>
 
+      {/* Future Entries / Bugged Meters / Edit Validation Warning Banners */}
+      {isTableVisible && buggedEntriesCount > 0 && (
+        <div className="px-4 py-2.5 bg-amber-500/15 border-b border-amber-500/40 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-800 dark:text-amber-300 font-bold">
+          <div className="flex items-center gap-2">
+            <ShieldAlert className="w-4 h-4 text-amber-500 shrink-0" />
+            <span>
+              Detectado(s) {buggedEntriesCount} lançamento(s) com Hodômetro/Horímetro bugado (&gt; 1.500.000 km, &gt; 100.000 h ou valor colado). Eles já foram ignorados nos cálculos.
+            </span>
+          </div>
+          {onCleanBuggedMeters && (
+            <button
+              type="button"
+              onClick={onCleanBuggedMeters}
+              className="px-3 py-1 bg-amber-500 hover:bg-amber-400 text-slate-950 rounded-lg font-extrabold text-[11px] flex items-center gap-1.5 cursor-pointer transition-colors shadow-sm"
+            >
+              <Wrench className="w-3.5 h-3.5" />
+              <span>Limpar / Corrigir Bugados Agora</span>
+            </button>
+          )}
+        </div>
+      )}
+
+      {isTableVisible && futureEntriesCount > 0 && (
+        <div className="px-4 py-2.5 bg-rose-500/10 border-b border-rose-500/30 flex flex-wrap items-center justify-between gap-2 text-xs text-rose-700 dark:text-rose-300 font-bold">
+          <div className="flex items-center gap-2">
+            <ShieldAlert className="w-4 h-4 text-rose-500 shrink-0" />
+            <span>
+              Atenção: {futureEntriesCount} lançamento(s) na lista está(ão) com data/horário futuro (à frente do horário atual de Brasília). Novos lançamentos futuros estão bloqueados.
+            </span>
+          </div>
+        </div>
+      )}
+
+      {isTableVisible && editError && (
+        <div className="px-4 py-2.5 bg-rose-600 text-white flex flex-wrap items-center justify-between gap-2 text-xs font-bold">
+          <div className="flex items-center gap-2">
+            <ShieldAlert className="w-4 h-4 shrink-0" />
+            <span>{editError}</span>
+          </div>
+          {editForm && (
+            <button
+              type="button"
+              onClick={() => {
+                setEditForm({
+                  ...editForm,
+                  date: getBrasiliaDateISO(),
+                  hora: getBrasiliaTimeHM(),
+                });
+                setEditError(null);
+              }}
+              className="px-2.5 py-1 bg-white text-rose-700 rounded font-extrabold text-[11px] cursor-pointer hover:bg-rose-50"
+            >
+              Ajustar para Brasília Agora ({getBrasiliaTimeHM()})
+            </button>
+          )}
+        </div>
+      )}
+
       {/* Main Excel-like Table or Collapsed Info */}
       {isTableVisible ? (
         <div className="overflow-x-auto">
@@ -270,25 +367,28 @@ export const FuelingTable: React.FC<FuelingTableProps> = ({
                       <td className="p-1 border-r border-slate-300 dark:border-slate-800">
                         <input
                           type="date"
+                          max={getBrasiliaDateISO()}
                           value={editForm.date || ''}
-                          onChange={(e) => setEditForm({ ...editForm, date: e.target.value })}
+                          onChange={(e) => {
+                            setEditForm({ ...editForm, date: e.target.value });
+                            setEditError(null);
+                          }}
                           className="w-full p-1 bg-white dark:bg-slate-900 border border-amber-500 rounded text-xs font-mono"
                         />
                         <button
                           type="button"
                           onClick={() => {
-                            const d = new Date();
-                            const y = d.getFullYear();
-                            const m = String(d.getMonth() + 1).padStart(2, '0');
-                            const dia = String(d.getDate()).padStart(2, '0');
-                            const h = String(d.getHours()).padStart(2, '0');
-                            const min = String(d.getMinutes()).padStart(2, '0');
-                            setEditForm({ ...editForm, date: `${y}-${m}-${dia}`, hora: `${h}:${min}` });
+                            setEditForm({
+                              ...editForm,
+                              date: getBrasiliaDateISO(),
+                              hora: getBrasiliaTimeHM(),
+                            });
+                            setEditError(null);
                           }}
                           className="text-[9px] font-bold text-emerald-600 dark:text-emerald-400 hover:underline block text-center mt-0.5 cursor-pointer"
-                          title="Puxar data e hora do aparelho conectado"
+                          title="Puxar data e hora oficial de Brasília"
                         >
-                          🕒 Aparelho
+                          🕒 Brasília
                         </button>
                       </td>
                       <td className="p-1 border-r border-slate-300 dark:border-slate-800">
@@ -334,8 +434,12 @@ export const FuelingTable: React.FC<FuelingTableProps> = ({
                       <td className="p-1 border-r border-slate-300 dark:border-slate-800">
                         <input
                           type="time"
+                          max={editForm.date === getBrasiliaDateISO() ? getBrasiliaTimeHM() : undefined}
                           value={editForm.hora}
-                          onChange={(e) => setEditForm({ ...editForm, hora: e.target.value })}
+                          onChange={(e) => {
+                            setEditForm({ ...editForm, hora: e.target.value });
+                            setEditError(null);
+                          }}
                           className="w-full p-1 bg-white dark:bg-slate-900 border border-amber-500 rounded text-xs font-mono text-center"
                         />
                       </td>
@@ -358,16 +462,26 @@ export const FuelingTable: React.FC<FuelingTableProps> = ({
                       <td className="p-1 border-r border-slate-300 dark:border-slate-800">
                         <input
                           type="number"
+                          min="0"
+                          max={MAX_VALID_HODOMETRO}
                           value={editForm.hodometro}
-                          onChange={(e) => setEditForm({ ...editForm, hodometro: parseInt(e.target.value, 10) || 0 })}
+                          onChange={(e) => {
+                            setEditForm({ ...editForm, hodometro: parseInt(e.target.value, 10) || 0 });
+                            setEditError(null);
+                          }}
                           className="w-full p-1 bg-white dark:bg-slate-900 border border-amber-500 rounded text-xs font-mono text-right"
                         />
                       </td>
                       <td className="p-1 border-r border-slate-300 dark:border-slate-800">
                         <input
                           type="number"
+                          min="0"
+                          max={MAX_VALID_HORIMETRO}
                           value={editForm.horimetro}
-                          onChange={(e) => setEditForm({ ...editForm, horimetro: parseInt(e.target.value, 10) || 0 })}
+                          onChange={(e) => {
+                            setEditForm({ ...editForm, horimetro: parseInt(e.target.value, 10) || 0 });
+                            setEditError(null);
+                          }}
                           className="w-full p-1 bg-white dark:bg-slate-900 border border-amber-500 rounded text-xs font-mono text-right"
                         />
                       </td>
@@ -401,13 +515,36 @@ export const FuelingTable: React.FC<FuelingTableProps> = ({
                   );
                 }
 
+                const isFutureItem = validateNotFutureBrasilia(item.date, item.hora).isFuture;
+                const meterBug = isEntryMeterBugged(item, meterBaselines);
+                const isBuggedItem = meterBug.buggedHodometro || meterBug.buggedHorimetro;
+
                 return (
                   <tr
                     key={item.id}
-                    className="hover:bg-slate-50 dark:hover:bg-slate-800/60 transition-colors font-mono"
+                    className={`transition-colors font-mono ${
+                      isFutureItem || isBuggedItem
+                        ? 'bg-rose-50/70 dark:bg-rose-950/25 hover:bg-rose-100/70 dark:hover:bg-rose-950/40'
+                        : 'hover:bg-slate-50 dark:hover:bg-slate-800/60'
+                    }`}
                   >
                     <td className="py-2.5 px-2 border-r border-slate-200 dark:border-slate-800 text-center font-bold text-slate-700 dark:text-slate-300">
-                      {item.date ? item.date.split('-').reverse().join('/') : '--/--/----'}
+                      <div>{item.date ? item.date.split('-').reverse().join('/') : '--/--/----'}</div>
+                      {isFutureItem && (
+                        <span className="inline-flex items-center gap-0.5 mt-0.5 px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-600 dark:text-rose-400 text-[9px] font-extrabold uppercase">
+                          <ShieldAlert className="w-2.5 h-2.5" />
+                          Futuro
+                        </span>
+                      )}
+                      {isBuggedItem && (
+                        <span
+                          className="inline-flex items-center gap-0.5 mt-0.5 px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-600 dark:text-amber-300 text-[9px] font-extrabold uppercase"
+                          title={meterBug.reason}
+                        >
+                          <ShieldAlert className="w-2.5 h-2.5" />
+                          KM/H Bugado
+                        </span>
+                      )}
                     </td>
                     <td className="py-2.5 px-2 border-r border-slate-200 dark:border-slate-800 text-center font-bold text-slate-900 dark:text-white">
                       <span className="px-2 py-0.5 bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 rounded border border-blue-200 dark:border-blue-800">
@@ -452,6 +589,23 @@ export const FuelingTable: React.FC<FuelingTableProps> = ({
                     </td>
                     <td className="py-2.5 px-2 text-center">
                       <div className="flex items-center justify-center gap-1.5 opacity-80 hover:opacity-100">
+                        {isFutureItem && (
+                          <button
+                            onClick={() => {
+                              setEditingId(item.id);
+                              setEditForm({
+                                ...item,
+                                date: getBrasiliaDateISO(),
+                                hora: getBrasiliaTimeHM(),
+                              });
+                              setEditError(null);
+                            }}
+                            className="p-1.5 text-rose-500 hover:text-rose-600 hover:bg-rose-100 dark:hover:bg-rose-950 rounded transition-colors cursor-pointer"
+                            title="Ajustar este lançamento futuro para o Horário de Brasília"
+                          >
+                            <Clock className="w-4 h-4" />
+                          </button>
+                        )}
                         <button
                           onClick={() => handleStartEdit(item)}
                           className="p-1.5 text-slate-400 hover:text-amber-500 hover:bg-slate-100 dark:hover:bg-slate-800 rounded transition-colors cursor-pointer"
@@ -551,24 +705,27 @@ export const FuelingTable: React.FC<FuelingTableProps> = ({
                           <button
                             type="button"
                             onClick={() => {
-                              const d = new Date();
-                              const y = d.getFullYear();
-                              const m = String(d.getMonth() + 1).padStart(2, '0');
-                              const dia = String(d.getDate()).padStart(2, '0');
-                              const h = String(d.getHours()).padStart(2, '0');
-                              const min = String(d.getMinutes()).padStart(2, '0');
-                              setEditForm({ ...editForm, date: `${y}-${m}-${dia}`, hora: `${h}:${min}` });
+                              setEditForm({
+                                ...editForm,
+                                date: getBrasiliaDateISO(),
+                                hora: getBrasiliaTimeHM(),
+                              });
+                              setEditError(null);
                             }}
                             className="text-[10px] font-bold text-emerald-600 dark:text-emerald-400 hover:underline"
-                            title="Puxar data e hora do aparelho conectado"
+                            title="Puxar data e hora oficial de Brasília"
                           >
-                            Puxar do Aparelho
+                            Horário de Brasília
                           </button>
                         </div>
                         <input
                           type="date"
+                          max={getBrasiliaDateISO()}
                           value={editForm.date || ''}
-                          onChange={(e) => setEditForm({ ...editForm, date: e.target.value })}
+                          onChange={(e) => {
+                            setEditForm({ ...editForm, date: e.target.value });
+                            setEditError(null);
+                          }}
                           className="w-full p-2 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg text-xs font-mono"
                         />
                       </div>
@@ -576,8 +733,12 @@ export const FuelingTable: React.FC<FuelingTableProps> = ({
                         <label className="text-[10px] font-bold uppercase text-slate-500 block mb-0.5">Hora</label>
                         <input
                           type="time"
+                          max={editForm.date === getBrasiliaDateISO() ? getBrasiliaTimeHM() : undefined}
                           value={editForm.hora || ''}
-                          onChange={(e) => setEditForm({ ...editForm, hora: e.target.value })}
+                          onChange={(e) => {
+                            setEditForm({ ...editForm, hora: e.target.value });
+                            setEditError(null);
+                          }}
                           className="w-full p-2 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg text-xs font-mono"
                         />
                       </div>
@@ -658,8 +819,13 @@ export const FuelingTable: React.FC<FuelingTableProps> = ({
                         <label className="text-[10px] font-bold uppercase text-slate-500 block mb-0.5">Hodômetro (KM)</label>
                         <input
                           type="number"
+                          min="0"
+                          max={MAX_VALID_HODOMETRO}
                           value={editForm.hodometro || ''}
-                          onChange={(e) => setEditForm({ ...editForm, hodometro: parseInt(e.target.value, 10) || 0 })}
+                          onChange={(e) => {
+                            setEditForm({ ...editForm, hodometro: parseInt(e.target.value, 10) || 0 });
+                            setEditError(null);
+                          }}
                           className="w-full p-2 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg text-xs font-mono"
                         />
                       </div>
@@ -667,8 +833,13 @@ export const FuelingTable: React.FC<FuelingTableProps> = ({
                         <label className="text-[10px] font-bold uppercase text-slate-500 block mb-0.5">Horímetro (Horas)</label>
                         <input
                           type="number"
+                          min="0"
+                          max={MAX_VALID_HORIMETRO}
                           value={editForm.horimetro || ''}
-                          onChange={(e) => setEditForm({ ...editForm, horimetro: parseInt(e.target.value, 10) || 0 })}
+                          onChange={(e) => {
+                            setEditForm({ ...editForm, horimetro: parseInt(e.target.value, 10) || 0 });
+                            setEditError(null);
+                          }}
                           className="w-full p-2 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg text-xs font-mono"
                         />
                       </div>
@@ -687,21 +858,65 @@ export const FuelingTable: React.FC<FuelingTableProps> = ({
                 );
               }
 
+              const isFutureItem = validateNotFutureBrasilia(item.date, item.hora).isFuture;
+              const meterBug = isEntryMeterBugged(item, meterBaselines);
+              const isBuggedItem = meterBug.buggedHodometro || meterBug.buggedHorimetro;
+
               return (
-                <div key={`mob-${item.id}`} className="p-4 space-y-3 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800/40 transition-colors">
+                <div
+                  key={`mob-${item.id}`}
+                  className={`p-4 space-y-3 transition-colors ${
+                    isFutureItem || isBuggedItem
+                      ? 'bg-rose-50/70 dark:bg-rose-950/25 hover:bg-rose-100/70 dark:hover:bg-rose-950/40'
+                      : 'bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800/40'
+                  }`}
+                >
                   {/* Card Header */}
                   <div className="flex items-center justify-between">
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
                       <span className="font-mono font-bold text-sm text-slate-900 dark:text-white">
                         {item.date ? item.date.split('-').reverse().join('/') : '--/--/----'}
                       </span>
                       <span className="text-xs font-mono text-slate-500 dark:text-slate-400">
                         {item.hora || '--:--'}
                       </span>
+                      {isFutureItem && (
+                        <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-600 dark:text-rose-400 text-[10px] font-extrabold uppercase">
+                          <ShieldAlert className="w-3 h-3" />
+                          Futuro
+                        </span>
+                      )}
+                      {isBuggedItem && (
+                        <span
+                          className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-600 dark:text-amber-300 text-[10px] font-extrabold uppercase"
+                          title={meterBug.reason}
+                        >
+                          <ShieldAlert className="w-3 h-3" />
+                          KM/H Bugado
+                        </span>
+                      )}
                     </div>
 
                     {/* Action buttons (Direct edit without password!) */}
                     <div className="flex items-center gap-1">
+                      {isFutureItem && (
+                        <button
+                          onClick={() => {
+                            setEditingId(item.id);
+                            setEditForm({
+                              ...item,
+                              date: getBrasiliaDateISO(),
+                              hora: getBrasiliaTimeHM(),
+                            });
+                            setEditError(null);
+                          }}
+                          className="px-2 py-1 text-[11px] font-bold bg-rose-500/15 hover:bg-rose-500/25 text-rose-600 dark:text-rose-400 rounded-lg transition-colors flex items-center gap-1 cursor-pointer border border-rose-500/30"
+                          title="Ajustar para Horário de Brasília"
+                        >
+                          <Clock className="w-3 h-3" />
+                          <span>Corrigir</span>
+                        </button>
+                      )}
                       <button
                         onClick={() => handleStartEdit(item)}
                         className="px-2.5 py-1 text-xs font-bold bg-amber-500/10 hover:bg-amber-500/20 text-amber-600 dark:text-amber-400 rounded-lg transition-colors flex items-center gap-1 cursor-pointer border border-amber-500/30"

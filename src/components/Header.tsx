@@ -1,6 +1,7 @@
 import React, { useRef, useState, useEffect } from 'react';
-import { Fuel, FileSpreadsheet, Download, Upload, Plus, Printer, BarChart2, ShieldCheck, Sun, Moon, Calendar, Table, Mail, Smartphone, Clock } from 'lucide-react';
+import { Fuel, FileSpreadsheet, Download, Upload, Plus, Printer, BarChart2, BarChart3, ShieldCheck, Sun, Moon, Calendar, Table, Mail, Smartphone, Clock } from 'lucide-react';
 import { exportSheetToExcel, parseExcelFile } from '../utils/excel';
+import { getBrasiliaDateBR, getBrasiliaTimeHMS } from '../utils/dateTime';
 import { DailySheet } from '../types';
 
 interface HeaderProps {
@@ -10,6 +11,7 @@ interface HeaderProps {
   onOpenGrade?: () => void;
   onOpenTankLevel?: () => void;
   onOpenGraficos?: () => void;
+  onOpenAnalise?: () => void;
   onOpenCadastros?: () => void;
   onOpenEmailModal?: () => void;
   onSelectDateSheet: (sheetId: string) => void;
@@ -27,6 +29,7 @@ export const Header: React.FC<HeaderProps> = ({
   onOpenGrade,
   onOpenTankLevel,
   onOpenGraficos,
+  onOpenAnalise,
   onOpenCadastros,
   onOpenEmailModal,
   onSelectDateSheet,
@@ -37,20 +40,16 @@ export const Header: React.FC<HeaderProps> = ({
   isCloudConnected = true,
 }) => {
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const [deviceClock, setDeviceClock] = useState<{ date: string; time: string }>(() => {
-    const d = new Date();
-    return {
-      date: d.toLocaleDateString('pt-BR'),
-      time: d.toLocaleTimeString('pt-BR'),
-    };
-  });
+  const [deviceClock, setDeviceClock] = useState<{ date: string; time: string }>(() => ({
+    date: getBrasiliaDateBR(),
+    time: getBrasiliaTimeHMS(),
+  }));
 
   useEffect(() => {
     const timer = setInterval(() => {
-      const d = new Date();
       setDeviceClock({
-        date: d.toLocaleDateString('pt-BR'),
-        time: d.toLocaleTimeString('pt-BR'),
+        date: getBrasiliaDateBR(),
+        time: getBrasiliaTimeHMS(),
       });
     }, 1000);
     return () => clearInterval(timer);
@@ -102,12 +101,16 @@ export const Header: React.FC<HeaderProps> = ({
                   <span className="hidden xs:inline">{isCloudConnected ? 'Online' : 'Conectando...'}</span>
                 </span>
 
-                {/* Relógio do Aparelho Conectado */}
-                <div className="hidden md:inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] sm:text-xs font-bold bg-slate-900 text-emerald-400 border border-emerald-500/30 shadow-sm font-mono">
+                {/* Relógio Oficial de Brasília */}
+                <div
+                  className="hidden md:inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] sm:text-xs font-bold bg-slate-900 text-emerald-400 border border-emerald-500/30 shadow-sm font-mono"
+                  title="Sincronizado com o Horário Oficial de Brasília (BRT)"
+                >
                   <Smartphone className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
                   <span>{deviceClock.date}</span>
                   <span className="text-slate-400">•</span>
                   <span>{deviceClock.time}</span>
+                  <span className="text-[10px] text-emerald-500/80 uppercase">BRT</span>
                 </div>
               </div>
               <p className="text-xs text-slate-400 hidden sm:block">
@@ -119,7 +122,10 @@ export const Header: React.FC<HeaderProps> = ({
           {/* Right Top Bar: Device Clock on Mobile & Dark/Light Mode toggle */}
           <div className="flex items-center gap-2 shrink-0">
             {/* Relógio compacto em telas menores */}
-            <div className="md:hidden inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[10px] font-bold bg-slate-900 text-emerald-400 border border-emerald-500/30 font-mono">
+            <div
+              className="md:hidden inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[10px] font-bold bg-slate-900 text-emerald-400 border border-emerald-500/30 font-mono"
+              title="Horário Oficial de Brasília"
+            >
               <Clock className="w-3 h-3 text-emerald-400 shrink-0" />
               <span>{deviceClock.time}</span>
             </div>
@@ -191,6 +197,18 @@ export const Header: React.FC<HeaderProps> = ({
               >
                 <BarChart2 className="w-4 h-4 text-indigo-400 stroke-[2.5]" />
                 <span>Gráficos</span>
+              </button>
+            )}
+
+            {/* Novo Botão: Análise Mensal de Rodagem & Horas por Placa */}
+            {onOpenAnalise && (
+              <button
+                onClick={onOpenAnalise}
+                className="px-2.5 sm:px-3 py-2 bg-gradient-to-r from-violet-600/25 to-indigo-600/25 hover:from-violet-600/40 hover:to-indigo-600/40 text-violet-300 font-extrabold rounded-lg text-xs sm:text-sm flex items-center gap-1.5 border border-violet-500/40 cursor-pointer transition-all whitespace-nowrap active:scale-95 shadow-sm"
+                title="Novo: Análise Mensal de Rodagem (Km), Horas Trabalhadas por Placa (Cavalo / Carreta) e Exportação Excel"
+              >
+                <BarChart3 className="w-4 h-4 text-violet-400 stroke-[2.5]" />
+                <span>Análise Placas</span>
               </button>
             )}
 

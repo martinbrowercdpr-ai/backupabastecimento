@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import { Plus, Table, X, BarChart2, ShieldCheck, Fuel, Eye, EyeOff } from 'lucide-react';
+import { Plus, Table, X, BarChart2, BarChart3, ShieldCheck, Fuel, Eye, EyeOff } from 'lucide-react';
 import { DailySheet, FuelingEntry, Vehicle, Driver, Attendant, Route } from './types';
 import { INITIAL_VEHICLES, INITIAL_DRIVERS, INITIAL_ATTENDANTS, INITIAL_ROUTES } from './data/initialData';
 import { Header } from './components/Header';
@@ -9,6 +9,16 @@ import { FuelingTable } from './components/FuelingTable';
 import { FleetAnalytics } from './components/FleetAnalytics';
 import { VehicleManager } from './components/VehicleManager';
 import { EmailModal } from './components/EmailModal';
+import { MonthlyAnalysisModal } from './components/MonthlyAnalysisModal';
+import { syncMeterWithMaintenanceApp } from './utils/syncMeter';
+import { getBrasiliaDateISO, clampToBrasiliaNow } from './utils/dateTime';
+import {
+  MAX_VALID_HODOMETRO,
+  MAX_VALID_HORIMETRO,
+  buildPlateBaselineMap,
+  sanitizeEntryMeters,
+  sanitizeVehicleMeters,
+} from './utils/meterValidation';
 import {
   subscribeToSheets,
   subscribeToVehicles,
@@ -29,17 +39,12 @@ import {
   saveBatchRoutesToCloud,
   deleteRouteFromCloud,
   clearAllCadastrosFromCloud,
+  saveMeterSyncToCloud,
 } from './lib/firebase';
 
 export default function App() {
-  // Helper for today's date
-  const getTodayStr = () => {
-    const d = new Date();
-    const year = d.getFullYear();
-    const month = String(d.getMonth() + 1).padStart(2, '0');
-    const day = String(d.getDate()).padStart(2, '0');
-    return `${year}-${month}-${day}`;
-  };
+  // Helper for today's date in official Brasilia timezone
+  const getTodayStr = () => getBrasiliaDateISO();
 
   const [isCloudConnected, setIsCloudConnected] = useState(false);
 
@@ -282,6 +287,7 @@ export default function App() {
   const [isTankOpen, setIsTankOpen] = useState(false);
   const [isGraficosOpen, setIsGraficosOpen] = useState(false);
   const [isCadastrosOpen, setIsCadastrosOpen] = useState(false);
+  const [isAnaliseOpen, setIsAnaliseOpen] = useState(false);
   const [isEmailOpen, setIsEmailOpen] = useState(false);
   const [darkMode, setDarkMode] = useState(true);
 
@@ -346,15 +352,21 @@ export default function App() {
     saveSheetToCloud(updatedSheet);
   };
 
-  // Add new fueling entry (automatically maps to sheet matching entry's device date)
+  // Add new fueling entry (automatically maps to sheet matching entry's Brasilia date)
   const handleAddEntry = (entryData: Omit<FuelingEntry, 'id'>) => {
-    const targetDate = entryData.date || getTodayStr();
+    const safeTimestamp = clampToBrasiliaNow(entryData.date || getTodayStr(), entryData.hora);
+    const safeEntryData: Omit<FuelingEntry, 'id'> = {
+      ...entryData,
+      date: safeTimestamp.date,
+      hora: safeTimestamp.hora,
+    };
+    const targetDate = safeEntryData.date;
     const newEntryId = `ent-${Date.now()}`;
     const targetSheet = sheets.find((s) => s.date === targetDate);
 
     if (targetSheet) {
       const newEntry: FuelingEntry = {
-        ...entryData,
+        ...safeEntryData,
         date: targetDate,
         id: newEntryId,
         sheetId: targetSheet.id,
@@ -368,7 +380,7 @@ export default function App() {
       setCurrentSheetId(targetSheet.id);
     } else {
       const newEntry: FuelingEntry = {
-        ...entryData,
+        ...safeEntryData,
         date: targetDate,
         id: newEntryId,
         sheetId: `sheet-${targetDate}`,
@@ -387,22 +399,29 @@ export default function App() {
       setCurrentSheetId(newSheet.id);
     }
 
-    // Update vehicle's last odometer / horimeter if higher, or auto-register if manual plate is new
+    // Update vehicle's last odometer / horimeter ONLY if valid (never poison with > 1.5M km or > 100k h)
+    const safeHod =
+      (entryData.hodometro || 0) <= MAX_VALID_HODOMETRO ? (entryData.hodometro || 0) : 0;
+    const safeHor =
+      (entryData.horimetro || 0) <= MAX_VALID_HORIMETRO ? (entryData.horimetro || 0) : 0;
+
     if (entryData.placa) {
       const cleanPlaca = entryData.placa.toUpperCase().trim();
       const targetV = vehicles.find((v) => v.placa.toUpperCase() === cleanPlaca);
       if (targetV) {
+        const prevValidHod = (targetV.ultimoHodometro || 0) <= MAX_VALID_HODOMETRO ? (targetV.ultimoHodometro || 0) : 0;
+        const prevValidHor = (targetV.ultimoHorimetro || 0) <= MAX_VALID_HORIMETRO ? (targetV.ultimoHorimetro || 0) : 0;
         const updatedV = {
           ...targetV,
-          ultimoHodometro: Math.max(targetV.ultimoHodometro || 0, entryData.hodometro || 0),
-          ultimoHorimetro: Math.max(targetV.ultimoHorimetro || 0, entryData.horimetro || 0),
+          ultimoHodometro: Math.max(prevValidHod, safeHod),
+          ultimoHorimetro: Math.max(prevValidHor, safeHor),
         };
         saveVehicleToCloud(updatedV);
       } else {
         saveVehicleToCloud({
           placa: cleanPlaca,
           tipo: 'cavalo',
-          ultimoHodometro: entryData.hodometro || 0,
+          ultimoHodometro: safeHod,
           ultimoHorimetro: 0,
           proprietario: 'Próprio',
         });
@@ -412,10 +431,12 @@ export default function App() {
       const cleanCarreta = entryData.placaCarreta.toUpperCase().trim();
       const targetC = vehicles.find((v) => v.placa.toUpperCase() === cleanCarreta);
       if (targetC) {
+        const prevValidHodC = (targetC.ultimoHodometro || 0) <= MAX_VALID_HODOMETRO ? (targetC.ultimoHodometro || 0) : 0;
+        const prevValidHorC = (targetC.ultimoHorimetro || 0) <= MAX_VALID_HORIMETRO ? (targetC.ultimoHorimetro || 0) : 0;
         const updatedC = {
           ...targetC,
-          ultimoHodometro: Math.max(targetC.ultimoHodometro || 0, entryData.hodometro || 0),
-          ultimoHorimetro: Math.max(targetC.ultimoHorimetro || 0, entryData.horimetro || 0),
+          ultimoHodometro: Math.max(prevValidHodC, safeHod),
+          ultimoHorimetro: Math.max(prevValidHorC, safeHor),
         };
         saveVehicleToCloud(updatedC);
       } else {
@@ -423,7 +444,7 @@ export default function App() {
           placa: cleanCarreta,
           tipo: 'carreta',
           ultimoHodometro: 0,
-          ultimoHorimetro: entryData.horimetro || 0,
+          ultimoHorimetro: safeHor,
           proprietario: 'Próprio',
         });
       }
@@ -446,16 +467,89 @@ export default function App() {
         setRoutes((prev) => [...prev, newRouteObj]);
       }
     }
+
+    // 1. Sincronização em Tempo Real no Banco Firebase Firestore (Coleção meter_sync)
+    if (entryData.placa) {
+      saveMeterSyncToCloud({
+        placa: entryData.placa,
+        hodometro: Number(entryData.hodometro) || 0,
+        frentista: entryData.frentista || '',
+        posto: 'Posto Martin Brower',
+        litros: Number(entryData.litrosCavalo ?? entryData.litrosDiesel) || Number(entryData.litrosDiesel) || 0,
+        data: targetDate,
+        hora: safeEntryData.hora || '',
+      }).catch((e) => console.warn('Erro ao sincronizar meter_sync no Firestore:', e));
+    }
+
+    if (entryData.placaCarreta && entryData.placaCarreta.trim()) {
+      saveMeterSyncToCloud({
+        placa: entryData.placaCarreta,
+        hodometro: Number(entryData.horimetro) || 0,
+        frentista: entryData.frentista || '',
+        posto: 'Posto Martin Brower',
+        litros: Number(entryData.litrosCarreta) || 0,
+        data: targetDate,
+        hora: safeEntryData.hora || '',
+      }).catch((e) => console.warn('Erro ao sincronizar meter_sync carreta no Firestore:', e));
+    }
+
+    // 2. Disparo para o Webhook HTTP externo (caso o outro app esteja exposto publicamente)
+    if (entryData.placa) {
+      syncMeterWithMaintenanceApp({
+        placa: entryData.placa,
+        hodometro: Number(entryData.hodometro) || 0,
+        frentista: entryData.frentista || '',
+        posto: 'Posto Martin Brower',
+        litros: Number(entryData.litrosCavalo ?? entryData.litrosDiesel) || Number(entryData.litrosDiesel) || 0,
+      }).catch(() => { /* silent */ });
+    }
+
+    if (entryData.placaCarreta && entryData.placaCarreta.trim()) {
+      syncMeterWithMaintenanceApp({
+        placa: entryData.placaCarreta,
+        hodometro: Number(entryData.horimetro) || 0,
+        frentista: entryData.frentista || '',
+        posto: 'Posto Martin Brower',
+        litros: Number(entryData.litrosCarreta) || 0,
+      }).catch(() => { /* silent */ });
+    }
   };
 
   // Update an existing entry
   const handleUpdateEntry = (updatedEntry: FuelingEntry) => {
-    const targetSheet = sheets.find((s) => s.entries.some((e) => e.id === updatedEntry.id)) || currentSheet;
-    const updatedEntries = targetSheet.entries.map((e) => (e.id === updatedEntry.id ? updatedEntry : e));
+    const safeTimestamp = clampToBrasiliaNow(updatedEntry.date, updatedEntry.hora);
+    const safeUpdatedEntry: FuelingEntry = {
+      ...updatedEntry,
+      date: safeTimestamp.date,
+      hora: safeTimestamp.hora,
+    };
+    const targetSheet = sheets.find((s) => s.entries.some((e) => e.id === safeUpdatedEntry.id)) || currentSheet;
+    const updatedEntries = targetSheet.entries.map((e) => (e.id === safeUpdatedEntry.id ? safeUpdatedEntry : e));
     handleUpdateSheet({
       ...targetSheet,
       entries: updatedEntries,
     });
+
+    // Se o lançamento for editado/atualizado, sincroniza o hodômetro no Firestore e no Webhook
+    if (safeUpdatedEntry.placa) {
+      saveMeterSyncToCloud({
+        placa: safeUpdatedEntry.placa,
+        hodometro: Number(safeUpdatedEntry.hodometro) || 0,
+        frentista: safeUpdatedEntry.frentista || '',
+        posto: 'Posto Martin Brower',
+        litros: Number(safeUpdatedEntry.litrosCavalo ?? safeUpdatedEntry.litrosDiesel) || Number(safeUpdatedEntry.litrosDiesel) || 0,
+        data: safeUpdatedEntry.date,
+        hora: safeUpdatedEntry.hora || '',
+      }).catch((e) => console.warn('Erro ao atualizar meter_sync no Firestore:', e));
+
+      syncMeterWithMaintenanceApp({
+        placa: safeUpdatedEntry.placa,
+        hodometro: Number(safeUpdatedEntry.hodometro) || 0,
+        frentista: safeUpdatedEntry.frentista || '',
+        posto: 'Posto Martin Brower',
+        litros: Number(safeUpdatedEntry.litrosCavalo ?? safeUpdatedEntry.litrosDiesel) || Number(safeUpdatedEntry.litrosDiesel) || 0,
+      }).catch(() => { /* silent */ });
+    }
   };
 
   // Delete an entry
@@ -468,9 +562,42 @@ export default function App() {
     });
   };
 
+  // Limpa/corrige todos os hodômetros e horímetros bugados (> 1.5M km, > 100k h ou colados) no histórico e nos veículos
+  const handleCleanBuggedMeters = () => {
+    const allCurrentEntries = sheets.flatMap((s) => s.entries);
+    const baselines = buildPlateBaselineMap(allCurrentEntries);
+    const cleanedAllEntries: FuelingEntry[] = [];
+
+    const updatedSheets = sheets.map((sheet) => {
+      let sheetChanged = false;
+      const nextEntries = sheet.entries.map((entry) => {
+        const { sanitized, changed } = sanitizeEntryMeters(entry, baselines);
+        if (changed) sheetChanged = true;
+        cleanedAllEntries.push(sanitized);
+        return sanitized;
+      });
+      if (sheetChanged) {
+        const nextSheet = { ...sheet, entries: nextEntries };
+        saveSheetToCloud(nextSheet).catch((e) =>
+          console.warn(`Erro ao limpar planilha ${nextSheet.id} no Firestore:`, e)
+        );
+        return nextSheet;
+      }
+      return sheet;
+    });
+
+    setSheets(updatedSheets);
+
+    const cleanedVehicles = vehicles.map((v) => sanitizeVehicleMeters(v, cleanedAllEntries));
+    setVehicles(cleanedVehicles);
+    saveBatchVehiclesToCloud(cleanedVehicles).catch((e) =>
+      console.warn('Erro ao limpar veículos no Firestore:', e)
+    );
+  };
+
   // Handle imported Excel sheet
   const handleImportSheet = (parsed: Partial<DailySheet>) => {
-    const sheetDate = parsed.date || new Date().toISOString().split('T')[0];
+    const sheetDate = parsed.date || getBrasiliaDateISO();
     const existing = sheets.find((s) => s.date === sheetDate);
 
     if (existing) {
@@ -505,6 +632,7 @@ export default function App() {
         onOpenGrade={handleOpenGrade}
         onOpenTankLevel={handleOpenTankLevel}
         onOpenGraficos={() => setIsGraficosOpen(true)}
+        onOpenAnalise={() => setIsAnaliseOpen(true)}
         onOpenCadastros={() => setIsCadastrosOpen(true)}
         onOpenEmailModal={() => setIsEmailOpen(true)}
         onSelectDateSheet={setCurrentSheetId}
@@ -573,23 +701,35 @@ export default function App() {
               </div>
             </div>
 
-            <button
-              onClick={() => setShowTable(!showTable)}
-              className="px-3 sm:px-4 py-1.5 sm:py-2 bg-slate-800 hover:bg-slate-700 text-amber-300 hover:text-amber-200 rounded-lg transition-all flex items-center gap-1.5 sm:gap-2 text-xs sm:text-sm font-bold border border-slate-700 cursor-pointer shadow-sm ml-auto"
-              title={showTable ? "Ocultar Tabela de Lançamentos" : "Mostrar Tabela de Lançamentos"}
-            >
-              {showTable ? (
-                <>
-                  <EyeOff className="w-4 h-4 text-amber-400" />
-                  <span>Ocultar</span>
-                </>
-              ) : (
-                <>
-                  <Eye className="w-4 h-4 text-amber-400" />
-                  <span>Mostrar</span>
-                </>
-              )}
-            </button>
+            <div className="flex items-center gap-2 ml-auto">
+              <button
+                onClick={() => setIsAnaliseOpen(true)}
+                className="px-3 sm:px-4 py-1.5 sm:py-2 bg-gradient-to-r from-violet-600/25 to-indigo-600/25 hover:from-violet-600/40 hover:to-indigo-600/40 text-violet-300 hover:text-white rounded-lg transition-all flex items-center gap-1.5 text-xs sm:text-sm font-bold border border-violet-500/40 cursor-pointer shadow-sm active:scale-95"
+                title="Abrir Análise Mensal de Rodagem & Horas por Placa (Cavalo / Carreta)"
+              >
+                <BarChart3 className="w-4 h-4 text-violet-400" />
+                <span className="hidden sm:inline">Análise Rodagem & Horas</span>
+                <span className="sm:hidden">Análise</span>
+              </button>
+
+              <button
+                onClick={() => setShowTable(!showTable)}
+                className="px-3 sm:px-4 py-1.5 sm:py-2 bg-slate-800 hover:bg-slate-700 text-amber-300 hover:text-amber-200 rounded-lg transition-all flex items-center gap-1.5 sm:gap-2 text-xs sm:text-sm font-bold border border-slate-700 cursor-pointer shadow-sm"
+                title={showTable ? "Ocultar Tabela de Lançamentos" : "Mostrar Tabela de Lançamentos"}
+              >
+                {showTable ? (
+                  <>
+                    <EyeOff className="w-4 h-4 text-amber-400" />
+                    <span>Ocultar</span>
+                  </>
+                ) : (
+                  <>
+                    <Eye className="w-4 h-4 text-amber-400" />
+                    <span>Mostrar</span>
+                  </>
+                )}
+              </button>
+            </div>
           </div>
 
           {showTable && (
@@ -599,6 +739,7 @@ export default function App() {
                 vehicles={vehicles}
                 onUpdateEntry={handleUpdateEntry}
                 onDeleteEntry={handleDeleteEntry}
+                onCleanBuggedMeters={handleCleanBuggedMeters}
                 onGoToDashboard={() => setIsGraficosOpen(true)}
               />
             </div>
@@ -686,6 +827,7 @@ export default function App() {
                   vehicles={vehicles}
                   onUpdateEntry={handleUpdateEntry}
                   onDeleteEntry={handleDeleteEntry}
+                  onCleanBuggedMeters={handleCleanBuggedMeters}
                   onGoToDashboard={() => {
                     setIsGridOpen(false);
                     setIsGraficosOpen(true);
@@ -797,6 +939,15 @@ export default function App() {
 
             </div>
           </div>
+        )}
+
+        {/* MODAL ANÁLISE MENSAL DE RODAGEM E HORAS POR PLACA */}
+        {isAnaliseOpen && (
+          <MonthlyAnalysisModal
+            entries={allEntries}
+            vehicles={vehicles}
+            onClose={() => setIsAnaliseOpen(false)}
+          />
         )}
 
         {/* MODAL ENVIAR E-MAIL COM PLANILHA EXCEL */}

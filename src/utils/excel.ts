@@ -1,6 +1,7 @@
 import * as XLSX from 'xlsx';
 import { DailySheet, FuelingEntry } from '../types';
 import { calculateSheetSummary, formatNumber } from './calculations';
+import { getBrasiliaDateISO } from './dateTime';
 
 /**
  * Exports a DailySheet to an Excel file formatted with separated Cavalo and Carreta TK columns
@@ -128,7 +129,7 @@ export async function parseExcelFile(file: File): Promise<Partial<DailySheet>> {
 
         let aberturaTanque = 0;
         let fechamentoTanque = 0;
-        let date = new Date().toISOString().split('T')[0];
+        let date = getBrasiliaDateISO();
         const entries: FuelingEntry[] = [];
 
         // Traverse rows to locate headers and data

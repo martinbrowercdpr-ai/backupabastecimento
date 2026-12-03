@@ -1,6 +1,7 @@
 import React, { useState, useMemo } from 'react';
 import { FuelingEntry, Vehicle, DailySheet } from '../types';
 import { calculateFuelMetrics, formatNumber } from '../utils/calculations';
+import { getBrasiliaYearMonth } from '../utils/dateTime';
 import {
   BarChart,
   Bar,
@@ -67,9 +68,7 @@ export const FleetAnalytics: React.FC<FleetAnalyticsProps> = ({ entries, vehicle
     });
     const arr = Array.from(set).sort().reverse();
     if (arr.length === 0) {
-      const now = new Date();
-      const curMonth = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
-      arr.push(curMonth);
+      arr.push(getBrasiliaYearMonth());
     }
     return arr;
   }, [allEntries]);

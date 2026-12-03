@@ -1,7 +1,17 @@
 import React, { useState, useRef } from 'react';
 import { Vehicle, Driver, Attendant, Route } from '../types';
-import { Truck, Users, UserCheck, MapPin, Plus, Trash2, Upload, FileText, ListPlus, CheckCircle2, ShieldAlert, Lock, Download, Save, RefreshCw, Snowflake, Search, ArrowUpDown } from 'lucide-react';
+import { Truck, Users, UserCheck, MapPin, Plus, Trash2, Upload, FileText, ListPlus, CheckCircle2, ShieldAlert, Lock, Download, Save, RefreshCw, Snowflake, Search, ArrowUpDown, Radio, Send, ExternalLink, Activity } from 'lucide-react';
 import { PasswordConfirmModal } from './PasswordConfirmModal';
+import {
+  getMaintenanceWebhookUrl,
+  setMaintenanceWebhookUrl,
+  testMaintenanceWebhook,
+  getLastSyncStatus,
+  DEV_WEBHOOK_URL,
+  PRE_WEBHOOK_URL,
+  SyncStatusInfo,
+} from '../utils/syncMeter';
+import { getBrasiliaDateISO, getBrasiliaDateBR, getBrasiliaTimeHMS } from '../utils/dateTime';
 
 interface VehicleManagerProps {
   vehicles: Vehicle[];
@@ -44,7 +54,15 @@ export const VehicleManager: React.FC<VehicleManagerProps> = ({
   onImportAllCadastros,
   onResetCadastrosToDefaults,
 }) => {
-  const [activeSubTab, setActiveSubTab] = useState<'veiculos' | 'motoristas' | 'frentistas' | 'rotas'>('veiculos');
+  const [activeSubTab, setActiveSubTab] = useState<'veiculos' | 'motoristas' | 'frentistas' | 'rotas' | 'webhook'>('veiculos');
+  const [webhookUrlInput, setWebhookUrlInput] = useState<string>(getMaintenanceWebhookUrl());
+  const [webhookTestLoading, setWebhookTestLoading] = useState<boolean>(false);
+  const [webhookTestResult, setWebhookTestResult] = useState<{
+    success: boolean;
+    statusText: string;
+    strategyUsed: string;
+  } | null>(null);
+  const [lastSyncInfo, setLastSyncInfo] = useState<SyncStatusInfo | null>(getLastSyncStatus());
   const jsonInputRef = useRef<HTMLInputElement | null>(null);
 
   // Password-protected state for deletion and batch actions
@@ -427,7 +445,7 @@ export const VehicleManager: React.FC<VehicleManagerProps> = ({
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `cadastros_frota_martin_brower_${new Date().toISOString().split('T')[0]}.json`;
+    a.download = `cadastros_frota_martin_brower_${getBrasiliaDateISO()}.json`;
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -579,6 +597,21 @@ export const VehicleManager: React.FC<VehicleManagerProps> = ({
         >
           <MapPin className="w-4 h-4" />
           Rotas e Linhas ({routes.length})
+        </button>
+
+        <button
+          onClick={() => {
+            setActiveSubTab('webhook');
+            setLastSyncInfo(getLastSyncStatus());
+          }}
+          className={`flex items-center gap-2 px-5 py-3 text-xs font-bold uppercase tracking-wider border-b-2 transition-all whitespace-nowrap ${
+            activeSubTab === 'webhook'
+              ? 'border-indigo-500 text-indigo-600 dark:text-indigo-400 bg-white dark:bg-slate-900'
+              : 'border-transparent text-slate-500 hover:text-slate-900 dark:hover:text-white'
+          }`}
+        >
+          <Radio className="w-4 h-4 text-indigo-500" />
+          Webhook Manutenção
         </button>
       </div>
 
@@ -1388,6 +1421,181 @@ export const VehicleManager: React.FC<VehicleManagerProps> = ({
                   </button>
                 </div>
               ))}
+            </div>
+          </div>
+        )}
+
+        {/* ==================== WEBHOOK MANUTENÇÃO SUBTAB ==================== */}
+        {activeSubTab === 'webhook' && (
+          <div className="space-y-6">
+            {/* Header do Webhook */}
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-slate-50 dark:bg-slate-950 p-4 rounded-xl border border-slate-200 dark:border-slate-800">
+              <div className="flex items-center gap-3">
+                <div className="p-2.5 bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 rounded-xl border border-indigo-500/30">
+                  <Radio className="w-5 h-5 stroke-[2.5]" />
+                </div>
+                <div>
+                  <h4 className="font-bold text-xs uppercase tracking-wider text-slate-900 dark:text-slate-100 flex items-center gap-2">
+                    Webhook do App de Manutenção da Frota
+                  </h4>
+                  <p className="text-[11px] text-slate-500 mt-0.5">
+                    Sincronização automática do hodômetro a cada abastecimento registrado pelo frentista.
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2 self-start sm:self-auto">
+                <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30">
+                  <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
+                  Sincronização Ativa
+                </span>
+              </div>
+            </div>
+
+            {/* Configuração da URL do Webhook */}
+            <div className="bg-slate-50 dark:bg-slate-950 p-5 rounded-xl border border-slate-200 dark:border-slate-800 space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <label className="text-xs font-bold text-slate-700 dark:text-slate-300 uppercase tracking-wider flex items-center gap-1.5">
+                  <Activity className="w-4 h-4 text-indigo-500" /> URL do Endpoint Webhook (/api/sync-meter)
+                </label>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setWebhookUrlInput(DEV_WEBHOOK_URL);
+                      setMaintenanceWebhookUrl(DEV_WEBHOOK_URL);
+                    }}
+                    className={`px-2.5 py-1 text-[11px] font-bold rounded-lg border transition-all cursor-pointer ${
+                      webhookUrlInput === DEV_WEBHOOK_URL
+                        ? 'bg-indigo-600 text-white border-indigo-600 shadow-sm'
+                        : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-300 dark:border-slate-700 hover:border-indigo-400'
+                    }`}
+                  >
+                    Usar DEV (ais-dev)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setWebhookUrlInput(PRE_WEBHOOK_URL);
+                      setMaintenanceWebhookUrl(PRE_WEBHOOK_URL);
+                    }}
+                    className={`px-2.5 py-1 text-[11px] font-bold rounded-lg border transition-all cursor-pointer ${
+                      webhookUrlInput === PRE_WEBHOOK_URL
+                        ? 'bg-indigo-600 text-white border-indigo-600 shadow-sm'
+                        : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-300 dark:border-slate-700 hover:border-indigo-400'
+                    }`}
+                  >
+                    Usar PREVIEW (ais-pre)
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex flex-col sm:flex-row gap-2">
+                <input
+                  type="text"
+                  value={webhookUrlInput}
+                  onChange={(e) => setWebhookUrlInput(e.target.value)}
+                  placeholder="https://.../api/sync-meter"
+                  className="flex-1 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg p-2.5 text-xs font-mono text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500 focus:outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMaintenanceWebhookUrl(webhookUrlInput);
+                    alert('URL do Webhook atualizada com sucesso!');
+                  }}
+                  className="px-4 py-2 bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold rounded-lg transition-colors flex items-center justify-center gap-1.5 cursor-pointer shrink-0"
+                >
+                  <Save className="w-3.5 h-3.5" /> Salvar URL
+                </button>
+              </div>
+
+              {/* Botão de Teste Manual */}
+              <div className="pt-2 flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-t border-slate-200 dark:border-slate-800">
+                <div className="text-[11px] text-slate-500">
+                  Teste o disparo de um hodômetro fictício agora para verificar se a rota está respondendo.
+                </div>
+                <button
+                  type="button"
+                  disabled={webhookTestLoading}
+                  onClick={async () => {
+                    setWebhookTestLoading(true);
+                    setWebhookTestResult(null);
+                    const res = await testMaintenanceWebhook(webhookUrlInput);
+                    setWebhookTestResult(res);
+                    setWebhookTestLoading(false);
+                    setLastSyncInfo(getLastSyncStatus());
+                  }}
+                  className="px-4 py-2 bg-slate-200 dark:bg-slate-800 hover:bg-slate-300 dark:hover:bg-slate-700 text-slate-900 dark:text-slate-100 text-xs font-bold rounded-lg transition-colors flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 shrink-0 border border-slate-300 dark:border-slate-700"
+                >
+                  <Send className="w-3.5 h-3.5 text-indigo-500" />
+                  {webhookTestLoading ? 'Enviando teste...' : 'Testar Conexão do Webhook Agora'}
+                </button>
+              </div>
+
+              {/* Resultado do Teste */}
+              {webhookTestResult && (
+                <div
+                  className={`p-3.5 rounded-xl border text-xs space-y-1 ${
+                    webhookTestResult.success
+                      ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-700 dark:text-emerald-300'
+                      : 'bg-rose-500/10 border-rose-500/30 text-rose-700 dark:text-rose-300'
+                  }`}
+                >
+                  <div className="flex items-center gap-2 font-bold">
+                    <CheckCircle2 className="w-4 h-4 shrink-0" />
+                    <span>{webhookTestResult.statusText}</span>
+                  </div>
+                  <p className="text-[11px] opacity-80">
+                    Estratégia utilizada: <span className="font-mono font-bold">{webhookTestResult.strategyUsed}</span>
+                  </p>
+                </div>
+              )}
+            </div>
+
+            {/* Card com Último Disparo Registrado */}
+            <div className="bg-slate-50 dark:bg-slate-950 p-4 rounded-xl border border-slate-200 dark:border-slate-800 space-y-2">
+              <h5 className="font-bold text-xs uppercase tracking-wider text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
+                <RefreshCw className="w-3.5 h-3.5 text-indigo-500" /> Último Disparo de Sincronização
+              </h5>
+              {lastSyncInfo ? (
+                <div className="text-xs space-y-1 font-mono">
+                  <div className="flex flex-wrap items-center gap-3 text-slate-700 dark:text-slate-300">
+                    <span>Placa: <strong className="text-slate-900 dark:text-white">{lastSyncInfo.placa}</strong></span>
+                    <span>Hodômetro: <strong className="text-indigo-400">{lastSyncInfo.hodometro} km</strong></span>
+                    <span>Horário: <strong>{getBrasiliaTimeHMS(lastSyncInfo.timestamp)}</strong> ({getBrasiliaDateBR(lastSyncInfo.timestamp)})</span>
+                  </div>
+                  <div className="text-[11px] text-slate-500">
+                    URL: {lastSyncInfo.url} | Estratégia: {lastSyncInfo.strategy}
+                  </div>
+                  <div className="text-[11px] text-emerald-600 dark:text-emerald-400 font-bold">
+                    Status: {lastSyncInfo.message}
+                  </div>
+                </div>
+              ) : (
+                <p className="text-xs text-slate-500">
+                  Nenhum disparo registrado ainda nesta sessão. O primeiro disparo ocorrerá assim que um abastecimento for salvo.
+                </p>
+              )}
+            </div>
+
+            {/* Informações Técnicas e Resiliência */}
+            <div className="p-4 bg-indigo-50 dark:bg-indigo-950/20 rounded-xl border border-indigo-200 dark:border-indigo-900/40 text-xs space-y-2">
+              <h5 className="font-bold text-indigo-900 dark:text-indigo-300 flex items-center gap-1.5">
+                <ExternalLink className="w-4 h-4" /> Especificação do Payload JSON
+              </h5>
+              <p className="text-slate-600 dark:text-slate-400 text-[11px]">
+                O envio do hodômetro é 100% silencioso e assíncrono. Caso o outro app esteja desligado ou em modo sleep, o lançamento local não é interrompido.
+              </p>
+              <pre className="p-3 bg-slate-900 text-amber-300 rounded-lg font-mono text-[11px] overflow-x-auto">
+{`{
+  "placa": "DUE-4590",
+  "hodometro": 245926,
+  "frentista": "Nome do Frentista",
+  "posto": "Posto Martin Brower",
+  "litros": 180.5
+}`}
+              </pre>
             </div>
           </div>
         )}
